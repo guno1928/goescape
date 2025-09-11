@@ -120,8 +120,8 @@ export function activate(context: vscode.ExtensionContext) {
 		const tempBinaryFile = path.join(tempDir, `go-build-${Date.now()}.exe`);
 
 		const execCommand = os.platform() === 'win32'
-			? `go build -gcflags="-m=2" -o "${tempBinaryFile}" "${filePath}" 2> "${tempOutputFile}"`
-			: `go build -gcflags="-m=2" -o "${tempBinaryFile}" "${filePath}" 2>&1`;
+			? `go build -gcflags="-m" -o "${tempBinaryFile}" "${filePath}" 2> "${tempOutputFile}"`
+			: `go build -gcflags="-m" -o "${tempBinaryFile}" "${filePath}" 2>&1`;
 
 		const shellOption = os.platform() === 'win32' ? 'cmd.exe' : '/bin/sh';
 
