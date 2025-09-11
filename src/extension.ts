@@ -14,8 +14,9 @@ export function activate(context: vscode.ExtensionContext) {
 			fontStyle: 'italic',
 			margin: '0 0 0 1em'
 		},
-		backgroundColor: 'rgba(255, 152, 0, 0.1)',
-		rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed
+		backgroundColor: 'rgba(255, 0, 0, 0.07)',
+		rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+		isWholeLine: true
 	});
 
 	const movedToHeapDecorationType = vscode.window.createTextEditorDecorationType({
@@ -25,62 +26,41 @@ export function activate(context: vscode.ExtensionContext) {
 			fontStyle: 'italic',
 			margin: '0 0 0 1em'
 		},
-		backgroundColor: 'rgba(244, 67, 54, 0.1)',
-		rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed
+		backgroundColor: 'rgba(244, 67, 54, 0.3)',
+		rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+		isWholeLine: true
 	});
 
 	const documentAnalysisData = new Map<string, {
-		escapes: Map<string, { line: number, col: number, variables: string[] }>,
-		moved: Map<string, { line: number, col: number, variables: string[] }>,
+		escapes: Map<number, { variables: string[] }>,
+		moved: Map<number, { variables: string[] }>,
 		lastAnalyzedContent: string
 	}>();
 
 	let currentlyEditingLine: number | null = null;
 	let hideDecorationsTimeout: NodeJS.Timeout | null = null;
 
-	function findMatchingLine(document: vscode.TextDocument, originalLine: string, startLine: number): number | null {
-		if (startLine < document.lineCount) {
-			const currentLineText = document.lineAt(startLine).text.trim();
-			if (currentLineText === originalLine.trim()) {
-				return startLine;
-			}
-		}
-
-		const searchRange = 10;
-		for (let offset = 1; offset <= searchRange; offset++) {
-			if (startLine - offset >= 0) {
-				const lineText = document.lineAt(startLine - offset).text.trim();
-				if (lineText === originalLine.trim()) {
-					return startLine - offset;
-				}
-			}
-			if (startLine + offset < document.lineCount) {
-				const lineText = document.lineAt(startLine + offset).text.trim();
-				if (lineText === originalLine.trim()) {
-					return startLine + offset;
-				}
-			}
-		}
-		return null;
-	}
-
 	function applyDecorationsWithFilter(editor: vscode.TextEditor, lineToHide: number | null = null) {
 		const filePath = editor.document.uri.fsPath;
 		const analysisData = documentAnalysisData.get(filePath);
 
-		if (!analysisData) return;
+		if (!analysisData || analysisData.lastAnalyzedContent !== editor.document.getText()) {
+			editor.setDecorations(escapeDecorationType, []);
+			editor.setDecorations(movedToHeapDecorationType, []);
+			//outputChannel.appendLine(`Clearing decorations: Analysis stale or no data for ${filePath}`);
+			return;
+		}
 
 		const escapeDecorations: vscode.DecorationOptions[] = [];
 		const movedDecorations: vscode.DecorationOptions[] = [];
 
-		analysisData.escapes.forEach((data, lineKey) => {
-			const lineNum = findMatchingLine(editor.document, lineKey, data.line);
-			if (lineNum !== null && lineNum !== lineToHide) {
+		analysisData.escapes.forEach((data, lineNum) => {
+			if (lineNum >= 0 && lineNum < editor.document.lineCount && lineNum !== lineToHide) {
 				const fullLineText = editor.document.lineAt(lineNum).text;
-				const startOfCode = fullLineText.search(/\S/);
+				const startCol = 0;
 				const range = new vscode.Range(
 					lineNum,
-					startOfCode >= 0 ? startOfCode : 0,
+					startCol,
 					lineNum,
 					fullLineText.length
 				);
@@ -88,17 +68,19 @@ export function activate(context: vscode.ExtensionContext) {
 					range,
 					hoverMessage: `**Escape Analysis**\n\n**Escapes to heap:** ${data.variables.join(', ')}\n\nThese allocations will be on the heap instead of the stack.`
 				});
+				//outputChannel.appendLine(`Decorating escape at line ${lineNum + 1}`);
+			} else {
+				//outputChannel.appendLine(`Skipped decorating escape at line ${lineNum + 1} (invalid or hidden)`);
 			}
 		});
 
-		analysisData.moved.forEach((data, lineKey) => {
-			const lineNum = findMatchingLine(editor.document, lineKey, data.line);
-			if (lineNum !== null && lineNum !== lineToHide) {
+		analysisData.moved.forEach((data, lineNum) => {
+			if (lineNum >= 0 && lineNum < editor.document.lineCount && lineNum !== lineToHide) {
 				const fullLineText = editor.document.lineAt(lineNum).text;
-				const startOfCode = fullLineText.search(/\S/);
+				const startCol = 0;
 				const range = new vscode.Range(
 					lineNum,
-					startOfCode >= 0 ? startOfCode : 0,
+					startCol,
 					lineNum,
 					fullLineText.length
 				);
@@ -106,11 +88,15 @@ export function activate(context: vscode.ExtensionContext) {
 					range,
 					hoverMessage: `**Escape Analysis**\n\n**Moved to heap:** ${data.variables.join(', ')}\n\nThese variables are moved from stack to heap.`
 				});
+				//outputChannel.appendLine(`Decorating moved at line ${lineNum + 1}`);
+			} else {
+				//outputChannel.appendLine(`Skipped decorating moved at line ${lineNum + 1} (invalid or hidden)`);
 			}
 		});
 
 		editor.setDecorations(escapeDecorationType, escapeDecorations);
 		editor.setDecorations(movedToHeapDecorationType, movedDecorations);
+		//outputChannel.appendLine(`Applying ${escapeDecorations.length} escape decorations and ${movedDecorations.length} moved decorations`);
 	}
 
 	async function analyzeGoFile(document: vscode.TextDocument) {
@@ -121,7 +107,7 @@ export function activate(context: vscode.ExtensionContext) {
 		const filePath = document.uri.fsPath;
 		const fileName = path.basename(filePath);
 
-		outputChannel.appendLine(`Analyzing ${filePath}...`);
+		//outputChannel.appendLine(`Analyzing ${filePath}...`);
 
 		const editor = vscode.window.activeTextEditor;
 		if (editor && editor.document === document) {
@@ -152,7 +138,7 @@ export function activate(context: vscode.ExtensionContext) {
 						fs.unlinkSync(tempOutputFile);
 					}
 				} catch (err) {
-					outputChannel.appendLine(`Error reading temp file: ${err}`);
+					//outputChannel.appendLine(`Error reading temp file: ${err}`);
 				}
 			} else {
 				output = stderr || stdout;
@@ -164,7 +150,7 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 			} catch (err) { }
 
-			outputChannel.appendLine(`Raw output:\n${output}`);
+			//outputChannel.appendLine(`Raw output:\n${output}`);
 
 			const lines = output.split('\n');
 
@@ -177,79 +163,88 @@ export function activate(context: vscode.ExtensionContext) {
 			const absolutePath = path.resolve(filePath);
 			const baseFileName = path.basename(filePath);
 
-			outputChannel.appendLine(`Looking for escape analysis in: ${baseFileName}`);
-			outputChannel.appendLine(`Full path: ${absolutePath}`);
+			//outputChannel.appendLine(`Looking for escape analysis in: ${baseFileName}`);
+			//outputChannel.appendLine(`Full path: ${absolutePath}`);
 
 			for (const line of lines) {
 				let isCurrentFile = false;
 
-				if (line.includes(`./${baseFileName}:`) || line.includes(`.\\${baseFileName}:`)) {
+				if (line.includes(`/${baseFileName}:`) || line.includes(`\\${baseFileName}:`)) {
 					isCurrentFile = true;
 				} else if (line.includes(`${baseFileName}:`)) {
-					const fileIndex = line.indexOf(baseFileName);
-					if (fileIndex === 0 || line[fileIndex - 1] === '/' || line[fileIndex - 1] === '\\') {
-						isCurrentFile = true;
-					}
+					isCurrentFile = true;
 				}
 
 				if (!isCurrentFile) {
 					continue;
 				}
 
-				const escapeMatch = line.match(/[^:]*\.go:(\d+):(\d+):\s*(.+?)\s+escapes to heap/);
-				if (escapeMatch) {
-					const lineNum = parseInt(escapeMatch[1]) - 1;
-					const variable = escapeMatch[3].trim();
+				if (line.includes('escapes to heap')) {
+					//outputChannel.appendLine(`Found escape at line (line): ${line}`);
+					const match = line.match(/:(\d+):(\d+):\s*(.+?)\s+escapes to heap/);
+					if (match) {
+						//outputChannel.appendLine(`Regex match: ${match}`);
+						const lineNum = parseInt(match[1]) - 1;
+						let variable = match[3].trim();
 
-					if (lineNum >= 0 && lineNum < document.lineCount) {
-						if (!lineInfo.has(lineNum)) {
-							lineInfo.set(lineNum, {
-								escapes: new Set(),
-								moved: new Set(),
-								lineText: document.lineAt(lineNum).text
-							});
+						//outputChannel.appendLine(`Found escape at line ${lineNum + 1}: ${variable}`);
+
+						if (lineNum >= 0 && lineNum < document.lineCount) {
+							//outputChannel.appendLine(`Mapping to document line ${lineNum + 1}`);
+							if (!lineInfo.has(lineNum)) {
+								lineInfo.set(lineNum, {
+									escapes: new Set(),
+									moved: new Set(),
+									lineText: document.lineAt(lineNum).text
+								});
+								//outputChannel.appendLine(`Initialized line info for line ${lineNum + 1}`);
+							}
+							lineInfo.get(lineNum)!.escapes.add(variable);
+						} else {
+							//outputChannel.appendLine(`Line number ${lineNum + 1} out of range for document with ${document.lineCount} lines`);
 						}
-						lineInfo.get(lineNum)!.escapes.add(variable);
+					} else {
+						//outputChannel.appendLine(`No regex match found for line: ${line}`);
 					}
 				}
 
-				const movedMatch = line.match(/[^:]*\.go:(\d+):(\d+):\s*(.+?)\s+moved to heap/);
-				if (movedMatch) {
-					const lineNum = parseInt(movedMatch[1]) - 1;
-					const variable = movedMatch[3].trim();
+				if (line.includes('moved to heap')) {
+					const match = line.match(/:(\d+):(\d+):\s*(.+?)\s+moved to heap/);
+					if (match) {
+						const lineNum = parseInt(match[1]) - 1;
+						let variable = match[3].trim();
 
-					if (lineNum >= 0 && lineNum < document.lineCount) {
-						if (!lineInfo.has(lineNum)) {
-							lineInfo.set(lineNum, {
-								escapes: new Set(),
-								moved: new Set(),
-								lineText: document.lineAt(lineNum).text
-							});
+						//outputChannel.appendLine(`Found moved at line ${lineNum + 1}: ${variable}`);
+
+						if (lineNum >= 0 && lineNum < document.lineCount) {
+							if (!lineInfo.has(lineNum)) {
+								lineInfo.set(lineNum, {
+									escapes: new Set(),
+									moved: new Set(),
+									lineText: document.lineAt(lineNum).text
+								});
+							}
+							lineInfo.get(lineNum)!.moved.add(variable);
 						}
-						lineInfo.get(lineNum)!.moved.add(variable);
 					}
 				}
 			}
 
-			const escapes = new Map<string, { line: number, col: number, variables: string[] }>();
-			const moved = new Map<string, { line: number, col: number, variables: string[] }>();
+			const escapes = new Map<number, { variables: string[] }>();
+			const moved = new Map<number, { variables: string[] }>();
 
 			lineInfo.forEach((info, lineNum) => {
-				const lineKey = info.lineText.trim();
-				if (!lineKey || lineKey === '{' || lineKey === '}') {
+				const trimmedText = info.lineText.trim();
+				if (!trimmedText || trimmedText === '{' || trimmedText === '}') {
 					return;
 				}
 
 				if (info.moved.size > 0) {
-					moved.set(lineKey, {
-						line: lineNum,
-						col: 0,
+					moved.set(lineNum, {
 						variables: Array.from(info.moved)
 					});
 				} else if (info.escapes.size > 0) {
-					escapes.set(lineKey, {
-						line: lineNum,
-						col: 0,
+					escapes.set(lineNum, {
 						variables: Array.from(info.escapes)
 					});
 				}
@@ -263,10 +258,10 @@ export function activate(context: vscode.ExtensionContext) {
 
 			if (editor && editor.document === document) {
 				applyDecorationsWithFilter(editor, currentlyEditingLine);
-				outputChannel.appendLine(`Applied decorations: ${escapes.size} escapes, ${moved.size} moved`);
+				//outputChannel.appendLine(`Analyzed: ${escapes.size} escapes, ${moved.size} moved`);
 			}
 
-			outputChannel.show(false);
+			//outputChannel.show(false);
 		});
 	}
 
